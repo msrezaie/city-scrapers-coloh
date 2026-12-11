@@ -1,9 +1,9 @@
-name: Debug colum_boe (Playwright)
+name: Debug colum_boe
 
 on:
   push:
     branches:
-      - debug_colum_boe_playwright
+      - debug_colum_boe
   workflow_dispatch:
 
 env:
@@ -15,13 +15,10 @@ env:
   AUTOTHROTTLE_START_DELAY: 1.5
   AUTOTHROTTLE_TARGET_CONCURRENCY: 3.0
 
-# The spider runs first and alone: other requests to BoardDocs from the
-# runner (a probe page load is about 90) count toward CloudFront's rate
-# limit and got the spider blocked before its first request.
 jobs:
   debug:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -33,8 +30,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip pipenv
           pipenv sync
-          pipenv run playwright install --with-deps firefox
-          pipenv run pip list | grep -iE "^(scrapy|scrapy-playwright|playwright) "
+          pipenv run pip list | grep -iE "^(scrapy|twisted|w3lib) "
 
       - name: Runner IP
         run: curl -sS https://api.ipify.org; echo
@@ -45,13 +41,15 @@ jobs:
           pipenv run scrapy crawl colum_boe -O output.json -s LOG_LEVEL=DEBUG \
             2>&1 | tee crawl.log || true
           echo "--- summary"
-          grep -E "Crawled|\[colum_boe\] (WARNING|ERROR)|Stopped reading|were not read|item_scraped_count|elapsed_time|playwright/request_count'|playwright/request_count/aborted|playwright/response_count'" crawl.log \
+          grep -E "\[colum_boe\] (WARNING|ERROR)|Cooldown of|colum_boe/cooldown|response_status_count|item_scraped_count|finish_reason|elapsed_time" crawl.log \
             | grep -v "No start time" || true
+          echo "--- first non-200 responses"
+          grep -E "Crawled \((403|[45][0-9][0-9])\)" crawl.log | head -5 || true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: colum-boe-playwright-debug
+          name: colum-boe-debug
           path: |
             crawl.log
             output.json

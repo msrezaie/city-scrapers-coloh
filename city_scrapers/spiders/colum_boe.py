@@ -18,6 +18,14 @@ class ColumBoeSourceError(Exception):
     """BoardDocs could not be read, so meetings would be missed."""
 
 
+def abort_page_resources(request):
+    """Let the browser load only the public page itself and the spider's own
+    fetch() calls. The page's scripts, styles and images are about 90 more
+    requests to BoardDocs, which CloudFront counts toward its rate limit, and
+    fetch_all_js needs none of them."""
+    return request.resource_type not in ("document", "fetch")
+
+
 class ColumBoeSpider(CityScrapersSpider):
     name = "colum_boe"
     agency = "Columbus Board of Education"
@@ -61,6 +69,7 @@ class ColumBoeSpider(CityScrapersSpider):
         },
         "PLAYWRIGHT_BROWSER_TYPE": "firefox",
         "PLAYWRIGHT_PROCESS_REQUEST_HEADERS": None,
+        "PLAYWRIGHT_ABORT_REQUEST": abort_page_resources,
         "ROBOTSTXT_OBEY": False,
         "FEED_EXPORT_ENCODING": "utf-8",
     }

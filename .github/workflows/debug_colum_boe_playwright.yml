@@ -15,6 +15,9 @@ env:
   AUTOTHROTTLE_START_DELAY: 1.5
   AUTOTHROTTLE_TARGET_CONCURRENCY: 3.0
 
+# The spider runs first and alone: other requests to BoardDocs from the
+# runner (a probe page load is about 90) count toward CloudFront's rate
+# limit and got the spider blocked before its first request.
 jobs:
   debug:
     runs-on: ubuntu-latest
@@ -36,69 +39,13 @@ jobs:
       - name: Runner IP
         run: curl -sS https://api.ipify.org; echo
 
-      - name: Plain HTTP baseline (no browser)
-        run: |
-          curl -sS -D curl_headers.txt -o curl_body.html \
-            -w "status=%{http_code} bytes=%{size_download}\n" \
-            https://go.boarddocs.com/oh/columbus/Board.nsf/Public || true
-          grep -iE "^(HTTP|x-cache|server|set-cookie)" curl_headers.txt || true
-
-      - name: Load the Public page in Firefox and fetch the meetings list
-        run: |
-          pipenv run python - <<'PY' 2>&1 | tee probe.log
-          import asyncio, json
-          from playwright.async_api import async_playwright
-
-          URL = "https://go.boarddocs.com/oh/columbus/Board.nsf/Public"
-          LIST_JS = """async () => {
-              const url = "/oh/columbus/Board.nsf/BD-GetMeetingsList?open&0."
-                  + String(Math.floor(1e14 + Math.random() * 9e14));
-              const r = await fetch(url, {
-                  method: "POST",
-                  headers: {
-                      "Content-Type": "application/x-www-form-urlencoded",
-                      "X-Requested-With": "XMLHttpRequest",
-                  },
-                  body: "current_committee_id=A9HCVU32F33A",
-              });
-              const text = await r.text();
-              return {
-                  status: r.status,
-                  x_cache: r.headers.get("x-cache"),
-                  bytes: text.length,
-                  start: text.slice(0, 300),
-              };
-          }"""
-
-          async def main():
-              async with async_playwright() as p:
-                  browser = await p.firefox.launch()
-                  page = await browser.new_page()
-                  resp = await page.goto(URL, wait_until="networkidle", timeout=60000)
-                  print("Firefox", browser.version)
-                  print("User-Agent:", await page.evaluate("navigator.userAgent"))
-                  print(
-                      "Public page:", resp.status,
-                      "x-cache:", resp.headers.get("x-cache"),
-                      "bytes:", len(await resp.body()),
-                  )
-                  print("Cookies:", [c["name"] for c in await page.context.cookies()])
-                  with open("public.html", "w") as f:
-                      f.write(await page.content())
-                  await page.screenshot(path="public.png", full_page=True)
-                  print("BD-GetMeetingsList:", json.dumps(await page.evaluate(LIST_JS)))
-                  await browser.close()
-
-          asyncio.run(main())
-          PY
-
       - name: Run spider with full logging
         run: |
           export PYTHONPATH=$(pwd):$PYTHONPATH
           pipenv run scrapy crawl colum_boe -O output.json -s LOG_LEVEL=DEBUG \
             2>&1 | tee crawl.log || true
           echo "--- summary"
-          grep -E "Crawled|\[colum_boe\] (WARNING|ERROR)|Stopped reading|were not read|item_scraped_count|elapsed_time" crawl.log \
+          grep -E "Crawled|\[colum_boe\] (WARNING|ERROR)|Stopped reading|were not read|item_scraped_count|elapsed_time|playwright/request_count'|playwright/request_count/aborted|playwright/response_count'" crawl.log \
             | grep -v "No start time" || true
 
       - uses: actions/upload-artifact@v4
@@ -106,10 +53,5 @@ jobs:
         with:
           name: colum-boe-playwright-debug
           path: |
-            curl_headers.txt
-            curl_body.html
-            probe.log
-            public.html
-            public.png
             crawl.log
             output.json

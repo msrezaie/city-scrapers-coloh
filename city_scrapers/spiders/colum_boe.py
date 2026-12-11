@@ -26,12 +26,12 @@ class ColumBoeSpider(CityScrapersSpider):
 
     base_url = "https://go.boarddocs.com/oh/columbus/Board.nsf/{endpoint}?open&0.{cache_buster}"  # noqa
     source_url = "https://go.boarddocs.com/oh/columbus/Board.nsf/Public"
-    # Links a meeting or an agenda item by its BoardDocs unique id
+    # Links a meeting by its BoardDocs unique id
     goto_url = (
         "https://go.boarddocs.com/oh/columbus/Board.nsf/goto?open&id={unique}"  # noqa
     )
     boarddocs_committee_id = "A9HCVU32F33A"
-    lookback = relativedelta(years=3)
+    lookback = relativedelta(years=1)
 
     # BoardDocs sits behind CloudFront, which now answers bare API calls with
     # 403. The requests follow City-Bureau/city-scrapers-grand-rapids#47: load
@@ -55,20 +55,20 @@ class ColumBoeSpider(CityScrapersSpider):
         "FEED_EXPORT_ENCODING": "utf-8",
         "CONCURRENT_REQUESTS": 1,
         "CONCURRENT_REQUESTS_PER_DOMAIN": 1,
-        "DOWNLOAD_DELAY": 3,
-        # Exactly 3 seconds instead of Scrapy's random 1.5 to 4.5
+        "DOWNLOAD_DELAY": 1,
+        # Exactly 1 second instead of Scrapy's random 0.5 to 1.5
         "RANDOMIZE_DOWNLOAD_DELAY": False,
     }
     # CloudFront also limits requests per IP: from a GitHub runner, about 20
     # requests at one per second got 403s after about 30 seconds, and every
     # request after that got one too. On a 403 the spider pauses the crawl for
     # a cooldown, then retries the blocked request. The cooldown doubles each
-    # time the retry is blocked again (up to max_cooldown_seconds; both 15
-    # for now, so it stays 15) and starts over after a successful response.
-    # After max_cooldowns blocks in a row the spider stops. All three can be
-    # set with -a, e.g. -a cooldown_seconds=60.
-    cooldown_seconds = 15
-    max_cooldown_seconds = 15
+    # time the retry is blocked again (60, 120, 240, 480, then 600) and
+    # starts over after a successful response. After max_cooldowns blocks in
+    # a row the spider stops. All three can be set with -a, e.g. -a
+    # cooldown_seconds=120.
+    cooldown_seconds = 60
+    max_cooldown_seconds = 600
     max_cooldowns = 5
 
     # The board meets in two district buildings. The source writes their
@@ -312,48 +312,24 @@ class ColumBoeSpider(CityScrapersSpider):
             self.logger.warning("BoardDocs meetings list is not JSON: %s", e)
             return
         for item in self._get_clean_meetings(meetings):
-            meeting_id = item["unique"]
-            yield self._boarddocs_post(
-                "BD-GetAgenda",
-                body=self._meeting_body(meeting_id),
-                callback=self._parse_agenda,
-                cb_kwargs={"meeting_id": meeting_id},
-                errback=self._handle_agenda_error,
-            )
+            yield self._request_meeting(item["unique"])
 
     def _meeting_body(self, meeting_id):
         return f"current_committee_id={self.boarddocs_committee_id}&id={meeting_id}"
 
-    def _parse_agenda(self, response, meeting_id):
-        """The agenda link points to the meeting's first agenda item, as in the
-        original spider. A meeting with no agenda items yet gets no link."""
-        agenda_id = response.css("li.XXXXXXui-corner-all::attr(unique)").get()
-        if not agenda_id:
-            self.logger.info("No agenda items yet for meeting %s", meeting_id)
-        yield self._request_meeting(meeting_id, agenda_id)
-
-    def _handle_agenda_error(self, failure):
-        """A 403 is retried after a cooldown. Other failed agenda requests
-        are counted, but the meeting is still requested, without an agenda
-        link, so it is not lost."""
-        retry = self._cooldown_retry(failure)
-        if retry is not None:
-            yield retry
-            return
-        self._count_failure(failure)
-        meeting_id = failure.request.cb_kwargs["meeting_id"]
-        yield self._request_meeting(meeting_id, None)
-
-    def _request_meeting(self, meeting_id, agenda_id):
+    def _request_meeting(self, meeting_id):
+        """Each meeting is one BD-GetMeeting request. The BD-GetAgenda request
+        for an agenda link is skipped: BoardDocs blocks a runner after about
+        20 requests, and it doubled the count."""
         return self._boarddocs_post(
             "BD-GetMeeting",
             body=self._meeting_body(meeting_id),
             callback=self.parse,
-            cb_kwargs={"meeting_id": meeting_id, "agenda_id": agenda_id},
+            cb_kwargs={"meeting_id": meeting_id},
         )
 
     def _get_clean_meetings(self, data):
-        """Keep list entries from the last 3 years and all future ones."""
+        """Keep list entries from the last year and all future ones."""
         cutoff = datetime.now(self.tzinfo).date() - self.lookback
         clean = []
         for item in data:
@@ -373,7 +349,7 @@ class ColumBoeSpider(CityScrapersSpider):
                 clean.append(item)
         return clean
 
-    def parse(self, response, meeting_id=None, agenda_id=None):
+    def parse(self, response, meeting_id=None):
         """Parse one meeting's BD-GetMeeting HTML into a Meeting."""
         if re.search(r"no access", response.text, re.I):
             # BoardDocs returns a "No access" page for meetings that are not
@@ -399,7 +375,7 @@ class ColumBoeSpider(CityScrapersSpider):
             all_day=False,
             time_notes=self._parse_time_notes(start),
             location=self._parse_location(lines),
-            links=self._parse_links(agenda_id),
+            links=self._parse_links(meeting_page),
             source=meeting_page or self.source_url,
         )
         meeting["status"] = self._get_status(meeting, text=raw_title)
@@ -568,10 +544,11 @@ class ColumBoeSpider(CityScrapersSpider):
                 return location
         return None
 
-    def _parse_links(self, agenda_id):
-        if not agenda_id:
+    def _parse_links(self, meeting_page):
+        """The meeting's BoardDocs page, which has its agenda and files."""
+        if not meeting_page:
             return []
-        return [{"title": "Agenda", "href": self.goto_url.format(unique=agenda_id)}]
+        return [{"title": "Meeting details", "href": meeting_page}]
 
     def _parse_meeting_page(self, response, meeting_id):
         """The meeting's own BoardDocs page, used as its source. The page's

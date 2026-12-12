@@ -59,17 +59,19 @@ class ColumBoeSpider(CityScrapersSpider):
         # Exactly 1 second instead of Scrapy's random 0.5 to 1.5
         "RANDOMIZE_DOWNLOAD_DELAY": False,
     }
-    # CloudFront also limits requests per IP: from a GitHub runner, about 20
-    # requests at one per second got 403s after about 30 seconds, and every
-    # request after that got one too. On a 403 the spider pauses the crawl for
-    # a cooldown, then retries the blocked request. The cooldown doubles each
-    # time the retry is blocked again (60, 120, 240, 480, then 600) and
+    # CloudFront also limits requests per IP: from a GitHub runner, 17 to 30
+    # requests at one per second got 403s after about 30 seconds, and the
+    # block lifted between 3 and 7 minutes after the first 403, consistent
+    # with requests being counted over 5 minutes. On a 403 the spider pauses
+    # the crawl for a cooldown (5.5 minutes: 5 plus a margin for CloudFront's
+    # delay in counting), then retries the blocked request. The cooldown
+    # doubles each time the retry is blocked again, up to 600 seconds, and
     # starts over after a successful response. After max_cooldowns blocks in
     # a row the spider stops. All three can be set with -a, e.g. -a
     # cooldown_seconds=120.
-    cooldown_seconds = 60
+    cooldown_seconds = 330
     max_cooldown_seconds = 600
-    max_cooldowns = 5
+    max_cooldowns = 3
 
     # The board meets in two district buildings. The source writes their
     # addresses several ways ("270 E. STATE ST.", "270 E. STATE STREET",
